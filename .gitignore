@@ -46,8 +46,7 @@ yarn-error.*
 
 app-example
 
-#lock file
-package-lock.json
+# lock file: o projeto usa npm; o package-lock.json precisa ir para o EAS
 yarn.lock
 
 # generated native folders
