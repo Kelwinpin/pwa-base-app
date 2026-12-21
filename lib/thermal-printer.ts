@@ -1,10 +1,13 @@
-import { BleManager, State, type Device } from "react-native-ble-plx";
+import { BleError, BleManager, State, type Device } from "react-native-ble-plx";
 import { PermissionsAndroid, Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 
 // Impressora escolhida pelo lojista na tela de seleção (ver printer-picker.tsx).
 const SELECTED_PRINTER_KEY = "cd_selected_printer_id";
-const CONNECT_TIMEOUT_MS = 5000;
+const CONNECT_TIMEOUT_MS = 8000;
+const FIND_TIMEOUT_MS = 8000;
+// Folga pro usuário responder ao pedido de permissão de Bluetooth do iOS.
+const STATE_TIMEOUT_MS = 15000;
 const CHUNK_DELAY_MS = 20;
 // MTU padrão do BLE é só 23 bytes (20 de payload) — sem negociar um valor
 // maior, uma escrita maior que isso é truncada em silêncio pelo Android (sem
@@ -44,11 +47,30 @@ async function ensurePermissions(): Promise<void> {
   if (denied) throw new Error("Permissão de Bluetooth negada.");
 }
 
+/**
+ * No iOS o estado começa como "Unknown" logo depois de criar o BleManager e só
+ * vira "PoweredOn" instantes depois — por isso espera em vez de ler uma vez só.
+ */
 async function ensureBluetoothOn(bleManager: BleManager): Promise<void> {
-  const state = await bleManager.state();
-  if (state !== State.PoweredOn) {
-    throw new Error(`Bluetooth não está ligado no aparelho (estado: ${state}).`);
+  const state = await new Promise<State>((resolve) => {
+    let last: State = State.Unknown;
+    const finish = (value: State) => {
+      clearTimeout(timer);
+      subscription.remove();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(last), STATE_TIMEOUT_MS);
+    const subscription = bleManager.onStateChange((value) => {
+      last = value;
+      if (value !== State.Unknown && value !== State.Resetting) finish(value);
+    }, true);
+  });
+
+  if (state === State.PoweredOn) return;
+  if (state === State.Unauthorized) {
+    throw new Error("O app está sem permissão de Bluetooth. Libere nos Ajustes do aparelho.");
   }
+  throw new Error(`Bluetooth não está ligado no aparelho (estado: ${state}).`);
 }
 
 interface WritableCharacteristic {
@@ -179,6 +201,47 @@ export async function startPrinterScan(onDevice: (device: ScannedPrinter) => voi
 // Impressão
 // ---------------------------------------------------------------------------
 
+function describeError(err: unknown): string {
+  if (err instanceof BleError) {
+    return `${err.message} (${err.errorCode})${err.reason ? `: ${err.reason}` : ""}`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+async function connectAndDiscover(bleManager: BleManager, id: string): Promise<Device> {
+  const device = await bleManager.connectToDevice(id, { timeout: CONNECT_TIMEOUT_MS });
+  try {
+    return await device.discoverAllServicesAndCharacteristics();
+  } catch (err) {
+    // Conectou mas não leu os serviços: solta, senão a impressora fica presa.
+    await bleManager.cancelDeviceConnection(id).catch(() => {});
+    throw err;
+  }
+}
+
+/** Escaneia até a impressora escolhida anunciar; `false` se não aparecer. */
+function waitForAdvertisement(bleManager: BleManager, id: string): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      bleManager.stopDeviceScan();
+    };
+    const timer = setTimeout(() => {
+      stop();
+      resolve(false);
+    }, FIND_TIMEOUT_MS);
+    bleManager.startDeviceScan(null, null, (error, device) => {
+      if (error) {
+        stop();
+        reject(error);
+      } else if (device?.id === id) {
+        stop();
+        resolve(true);
+      }
+    });
+  });
+}
+
 async function connectToSelectedDevice(bleManager: BleManager): Promise<Device> {
   const selectedId = await getSelectedPrinterId();
   if (!selectedId) {
@@ -186,14 +249,24 @@ async function connectToSelectedDevice(bleManager: BleManager): Promise<Device> 
   }
 
   try {
-    const device = await bleManager.connectToDevice(selectedId, { timeout: CONNECT_TIMEOUT_MS });
-    const discovered = await device.discoverAllServicesAndCharacteristics();
-    console.log(`[Impressora] Conectado em: ${discovered.name ?? "sem nome"} (${discovered.id})`);
-    return discovered;
+    return await connectAndDiscover(bleManager, selectedId);
   } catch (err) {
-    console.log(`[Impressora] Falha ao conectar na impressora selecionada (${selectedId}):`, err);
-    throw new Error("Não foi possível conectar na impressora. Confirme que ela está ligada e por perto.");
+    console.log(`[Impressora] 1ª tentativa falhou (${selectedId}): ${describeError(err)}`);
   }
+
+  // O iOS pode não reconhecer mais o id salvo até ver a impressora de novo num
+  // scan, então procura por ela antes da segunda tentativa.
+  let found: boolean;
+  try {
+    found = await waitForAdvertisement(bleManager, selectedId);
+    if (found) return await connectAndDiscover(bleManager, selectedId);
+  } catch (err) {
+    console.log(`[Impressora] 2ª tentativa falhou (${selectedId}): ${describeError(err)}`);
+    throw new Error(`Não foi possível conectar na impressora. Motivo: ${describeError(err)}`);
+  }
+  throw new Error(
+    "Impressora não encontrada. Confirme que ela está ligada e que não está conectada em outro celular ou nos Ajustes de Bluetooth, e selecione-a de novo.",
+  );
 }
 
 /** `base64` já vem como bytes ESC/POS prontos, montados pelo PWA. */
