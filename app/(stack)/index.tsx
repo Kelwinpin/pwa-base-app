@@ -472,6 +472,18 @@ export default function HomeScreen() {
             request.grant(request.resources);
           }
         }}
+        // No iOS, sem isto, `window.open`/`target="_blank"` carrega o link no
+        // próprio WebView (ex: a planilha exportada), sem caminho de volta.
+        // O Android já manda essas janelas para o navegador por padrão.
+        onOpenWindow={
+          Platform.OS === "ios"
+            ? (event) => {
+                Linking.openURL(event.nativeEvent.targetUrl).catch((err) => {
+                  console.error("Erro ao abrir URL:", err);
+                });
+              }
+            : undefined
+        }
         onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
         onNavigationStateChange={handleNavigationStateChange}
         onLoadEnd={() => setLoadCount((count) => count + 1)}
