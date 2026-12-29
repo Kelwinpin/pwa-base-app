@@ -29,7 +29,7 @@
     },
     "android": {
       "package": "com.siscompy.anotaai",
-      "versionCode": 4,
+      "versionCode": 1,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#f2e9d6",
