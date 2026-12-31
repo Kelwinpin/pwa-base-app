@@ -23,6 +23,7 @@
     "expo-device": "~8.0.10",
     "expo-font": "~14.0.12",
     "expo-haptics": "~15.0.8",
+    "expo-iap": "6.8.6",
     "expo-image": "~3.0.11",
     "expo-linking": "~8.0.12",
     "expo-local-authentication": "~17.0.8",
@@ -54,5 +55,14 @@
     "sharp": "^0.34.4",
     "typescript": "~5.9.2"
   },
-  "private": true
+  "private": true,
+  "expo": {
+    "autolinking": {
+      "android": {
+        "exclude": [
+          "expo-iap"
+        ]
+      }
+    }
+  }
 }
