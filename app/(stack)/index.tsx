@@ -15,12 +15,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import WebView, { WebViewNavigation } from "react-native-webview";
 import type { ShouldStartLoadRequest } from "react-native-webview/lib/WebViewTypes";
 import { usePushNotifications } from "@/hooks/usePushNotifications";
+import { answerStoreRequest, isStoreRequest } from "@/lib/store-bridge";
 import { printEscPos } from "@/lib/thermal-printer";
+import { isTrustedUrl, runOnlyOnTrustedOrigin } from "@/lib/trusted-origin";
 import source from "../config/url.json";
 
 // Chave usada no SecureStore pra guardar o refresh token — permite login
 // automático via biometria sem precisar digitar email/senha de novo.
 const REFRESH_TOKEN_KEY = "cd_refresh_token";
+
+const BRIDGE_VERSION = 2;
+const APP_USER_AGENT = `AnotaAiApp/${BRIDGE_VERSION} (${Platform.OS})`;
 
 // Expressão JS que resolve a URL vinda do payload da push contra a origem do
 // PWA e devolve `null` se ela apontar pra fora — sem isso qualquer notificação
@@ -203,7 +208,9 @@ export default function HomeScreen() {
     Platform.OS === "ios",
   );
   const customUserAgent =
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 15_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/102.0.5005.87 Mobile/15E148 Safari/604.1";
+    `Mozilla/5.0 (iPhone; CPU iPhone OS 15_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/102.0.5005.87 Mobile/15E148 Safari/604.1 ${APP_USER_AGENT}`;
+  const runInApp = (script: string) =>
+    webViewRef.current?.injectJavaScript(runOnlyOnTrustedOrigin(script, source.url));
 
   // Com edge-to-edge as barras do sistema ficam transparentes e o conteúdo passa
   // por baixo delas. Reservar os insets deixa essas faixas com o fundo do
@@ -269,7 +276,7 @@ export default function HomeScreen() {
     if (!webViewLoaded || !biometricToken || restoreInjected) return;
 
     setRestoreInjected(true);
-    webViewRef.current?.injectJavaScript(
+    runInApp(
       buildRestoreSessionScript(biometricToken, pendingUrl, source.url),
     );
     // O redirect do restore já leva pra URL da notificação; consumir aqui evita
@@ -281,7 +288,7 @@ export default function HomeScreen() {
   // e depois de um reload/navegação o global anterior já não existe mais.
   useEffect(() => {
     if (!webViewLoaded || !expoPushToken) return;
-    webViewRef.current?.injectJavaScript(buildPushTokenScript(expoPushToken));
+    runInApp(buildPushTokenScript(expoPushToken));
   }, [loadCount, webViewLoaded, expoPushToken]);
 
   // Deep link da notificação. No cold start a resposta chega antes do WebView
@@ -292,7 +299,7 @@ export default function HomeScreen() {
     if (!webViewLoaded || !pendingUrl || !biometricSettled) return;
     if (biometricToken && !restoreInjected) return;
 
-    webViewRef.current?.injectJavaScript(
+    runInApp(
       buildOpenUrlScript(pendingUrl, source.url),
     );
     clearPendingUrl();
@@ -488,6 +495,11 @@ export default function HomeScreen() {
         onNavigationStateChange={handleNavigationStateChange}
         onLoadEnd={() => setLoadCount((count) => count + 1)}
         onMessage={(event) => {
+          if (!isTrustedUrl(event.nativeEvent.url, source.url)) {
+            console.warn("[WebView Message] Origem recusada.");
+            return;
+          }
+
           let data: {
             type?: string;
             refreshToken?: string;
@@ -509,6 +521,8 @@ export default function HomeScreen() {
             SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY).catch((err) =>
               console.warn("[Biometria] Erro ao remover token:", err),
             );
+          } else if (isStoreRequest(data)) {
+            answerStoreRequest(data).then(runInApp);
           } else if (data?.type === "OPEN_PRINTER_PICKER") {
             router.push("/printer-picker");
           } else if (
@@ -519,11 +533,11 @@ export default function HomeScreen() {
             const { requestId, base64 } = data;
             printEscPos(base64)
               .then(() => {
-                webViewRef.current?.injectJavaScript(buildPrintResultScript(requestId, true));
+                runInApp(buildPrintResultScript(requestId, true));
               })
               .catch((err) => {
                 console.warn("[Impressora] Erro ao imprimir:", err);
-                webViewRef.current?.injectJavaScript(
+                runInApp(
                   buildPrintResultScript(
                     requestId,
                     false,
